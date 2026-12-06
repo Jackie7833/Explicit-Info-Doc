@@ -44,7 +44,8 @@ class ConnectionIsolation(unittest.TestCase):
         self.skill = self.root / 'copied skill'
         (self.skill / 'scripts').mkdir(parents=True)
         (self.skill / 'references/rules').mkdir(parents=True)
-        shutil.copy2(SKILL / 'scripts/runtime.py', self.skill / 'scripts/runtime.py')
+        for name in ('runtime.py', 'query_harness.py'):
+            shutil.copy2(SKILL / 'scripts' / name, self.skill / 'scripts' / name)
         self.runtime = self.skill / 'scripts/runtime.py'
         self.a = {'app_id': 'app_auditA', 'app_url': 'https://audit.example/app/app_auditA', 'environment': 'online'}
         self.b = {'app_id': 'app_auditB', 'app_url': 'https://audit.example/app/app_auditB', 'environment': 'online'}

@@ -60,6 +60,27 @@ def project_fingerprint(project):
         | {'scope': scope, 'document_id': project.get('outputs', {}).get('document_id')})
 
 
+def showcase_content(project):
+    """Bind approved content, not document revision, layout, paths or report runs."""
+    ref = (project.get('outputs') or {}).get('showcase_rows')
+    require(nonempty(ref), 'Current canonical Showcase rows are required')
+    rows = rt.read(Path(ref).expanduser().resolve()).get('rows')
+    require(isinstance(rows, list) and rows and all(
+        isinstance(row, dict) and set(ROW_FIELDS) <= set(row) for row in rows),
+        'Current canonical Showcase rows are incomplete')
+    require(all(nonempty(row['id']) for row in rows) and len({row['id'] for row in rows}) == len(rows),
+            'Current Showcase ids must be unique')
+    return sorted(({key: copy.deepcopy(row[key]) for key in ROW_FIELDS} for row in rows),
+                  key=lambda row: row['id'])
+
+
+def showcase_review_current(review, project):
+    try:
+        return review.get('showcase_content_digest') == rt.digest(showcase_content(project))
+    except (ValueError, KeyError, TypeError, OSError):
+        return False
+
+
 def require_document_ready(project):
     require(all(project.get(key) is True for key in (
         'range_ready', 'user_scenarios_confirmed', 'bmk_plan_confirmed')),
@@ -72,6 +93,7 @@ def require_document_ready(project):
         'board_preview_evidence', 'showcase_quality_review')),
         'Document/board/readback/showcase evidence is incomplete')
     rt.validate_bmk(project['bmk_plan'], project.get('evaluation_scope'), project['user_scenarios'])
+    rt.harness.enforce_showcase(project)
 
 
 def cell_key(item):
@@ -94,6 +116,7 @@ def validate_rows(rows, plan, accepted=(), complete=False):
         seen_ids.add(row['id'])
         require(nonempty(row['query']), 'Missing Query: ' + row['id'])
         query = row['query'].strip()
+        rt.harness.validate_query_punctuation(query, row['id'])
         require(query not in queries, 'Duplicate Query: ' + row['id'])
         queries.add(query)
         require(isinstance(row['dimension'], str) and row['dimension'] in rt.DIMENSIONS,
@@ -341,7 +364,7 @@ def write_json(path, value):
     return path
 
 
-def export_base(project, state, output_dir, batch_size=200):
+def export_base(project, state, output_dir, batch_size=200, harness=None):
     """Create a local, replayable Base write plan; this function never calls Lark."""
     require(1 <= batch_size <= 200, 'batch-size must be between 1 and 200')
     require_document_ready(project)
@@ -349,6 +372,9 @@ def export_base(project, state, output_dir, batch_size=200):
     require(not state.get('rows_stale'), 'Rows are stale; save the current approved collection before export')
     rows = state.get('rows', [])
     checked = validate_rows(rows, project['bmk_plan'], state['review']['examples'], complete=True)
+    proof = rt.harness.enforce_delivery(harness or (state.get('harness') or {}).get('files'), project, 'dataset', checked['rows'],
+                                        dataset_review_id=state.get('review_id'))
+    state['harness'] = proof
     out = Path(output_dir).resolve()
     out.mkdir(parents=True, exist_ok=True)
     visible_rows = [{'id': row['id'], 'fields': row_to_base_fields(row, project['bmk_plan'])} for row in checked['rows']]
@@ -622,6 +648,11 @@ def review_input(data, source, project):
     examples = data.get('examples')
     require(isinstance(examples, list) and examples, 'Keep the actual approved showcase examples')
     checked = validate_rows(examples, project['bmk_plan'])
+    current_showcase = showcase_content(project)
+    current_by_id = {row['id']: row for row in current_showcase}
+    for example in checked['rows']:
+        require(current_by_id.get(example['id']) == example,
+                'Retained example differs from current Showcase; refresh its content and readback before confirmation: ' + example['id'])
     feedback = data.get('feedback')
     require(isinstance(feedback, list), 'Chat feedback must be an array, separate from examples')
     ids = {row['id'] for row in examples}
@@ -639,6 +670,7 @@ def review_input(data, source, project):
                 'Global feedback has no case_ids; case feedback needs case_ids')
     return {'document_id': data['document_id'], 'document_revision': data['document_revision'],
             'source_readback': evidence(data.get('source_readback'), source.parent),
+            'showcase_content_digest': rt.digest(current_showcase),
             'source_case_ids': source_ids, 'examples': checked['rows'], 'feedback': copy.deepcopy(feedback)}
 
 
@@ -647,6 +679,8 @@ def current_review(state, project):
     require(state.get('project_fingerprint') == project_fingerprint(project),
             'Scope/BMK/source changed; present a new showcase review before continuing')
     review = state.get('review') or {}
+    require(showcase_review_current(review, project),
+            'Showcase content changed; refresh and confirm its review before continuing')
     require(evidence_current(review.get('source_readback', {})), 'Showcase readback changed or missing; refresh review')
     require(state.get('review_id') == review_digest(review, state['project_fingerprint']),
             'Saved review changed; present and confirm it again')
@@ -656,8 +690,47 @@ def current_review(state, project):
 
 def review_digest(review, fingerprint):
     # Provenance can refresh after a layout edit without changing approved content.
-    return rt.digest({key: review.get(key) for key in ('document_id', 'examples', 'feedback', 'source_case_ids')}
+    return rt.digest({key: review.get(key) for key in ('document_id', 'examples', 'feedback', 'source_case_ids', 'showcase_content_digest')}
                      | {'project_fingerprint': fingerprint})
+
+
+def continuation_route(project, state, document_error=None, harness_status='not_reviewed'):
+    """Choose the next authorized action, not just a reason delivery is blocked."""
+    def route(action, stage, user_input=False):
+        return {'next_action': action, 'next_stage': stage, 'user_input_required': user_input}
+
+    if document_error:
+        if not project.get('range_ready'):
+            is_prd = project.get('input_document_type') == 'prd'
+            return route('refresh_scope', 'pm-return' if is_prd else 'description')
+        if not project.get('user_scenarios_confirmed'):
+            return route('resume_scenarios', 'scenarios')
+        if not project.get('bmk_plan_confirmed'):
+            return route('resume_bmk', 'bmk')
+        return route('repair_document', 'deliver')
+    if state.get('project_fingerprint') not in (None, project_fingerprint(project)):
+        return route('refresh_review', 'dataset-review')
+    review = state.get('review')
+    if not review:
+        return route('collect_feedback', 'dataset-review', True)
+    if (not showcase_review_current(review, project)
+            or not evidence_current(review.get('source_readback', {}))
+            or state.get('review_id') != review_digest(review, state.get('project_fingerprint'))):
+        return route('refresh_review', 'dataset-review')
+    if not state.get('review_id') or (state.get('confirmation') or {}).get('review_id') != state['review_id']:
+        return route('confirm_review', 'dataset-review', True)
+    if state.get('rows_stale') and state.get('rows'):
+        return route('reconcile_rows', 'dataset')
+    stage = state.get('stage')
+    if stage in ('dataset_ready', 'dataset_writing', 'dataset_complete'):
+        if harness_status != 'passed_current':
+            return route('review_queries', 'dataset')
+        if stage == 'dataset_complete' and not state.get('delivery_stale'):
+            return route('complete', 'dataset-deliver')
+        if stage in ('dataset_writing', 'dataset_complete'):
+            return route('resume_delivery', 'dataset-deliver')
+        return route('deliver', 'dataset-deliver')
+    return route('append_or_save', 'dataset')
 
 
 def merge_delivery(state, incoming, source):
@@ -723,6 +796,7 @@ def main():
     cmd = sub.add_parser('export-base', help='Create local seven-field Lark Base write batches')
     cmd.add_argument('--output-dir', required=True)
     cmd.add_argument('--batch-size', type=int, default=200)
+    cmd.add_argument('--harness', help='JSON manifest with snapshot, item_report, set_report paths; required unless current passing evidence is saved')
     cmd = sub.add_parser('diagnostic', help='Reconcile actual Lark Base readback with the local target')
     cmd.add_argument('--remote', required=True, help='Saved record-list JSON/NDJSON from lark-base')
     cmd.add_argument('--mapping', help='Optional JSON row_id to record_id mapping')
@@ -747,20 +821,34 @@ def main():
     if args.command == 'state':
         stale = state.get('project_fingerprint') not in (None, project_fingerprint(project))
         blockers = []
+        document_error = None
         try:
             require_document_ready(project)
-        except (ValueError, KeyError, TypeError) as exc:
-            blockers.append(str(exc))
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            document_error = str(exc)
+            blockers.append(document_error)
         if stale:
             blockers.append('Scope/BMK/source changed; refresh and confirm showcase review')
         if not state.get('review'):
             blockers.append('Showcase review has not been collected')
+        elif not showcase_review_current(state['review'], project):
+            blockers.append('Showcase content changed; refresh and confirm its review before continuing')
         elif not evidence_current(state['review'].get('source_readback', {})):
             blockers.append('Showcase readback changed or missing; refresh review')
         elif state.get('review_id') != review_digest(state['review'], state.get('project_fingerprint')):
             blockers.append('Saved review changed; present and confirm it again')
         if (state.get('confirmation') or {}).get('review_id') != state.get('review_id') or not state.get('review_id'):
             blockers.append('Current showcase review is not confirmed')
+        harness_status = 'not_reviewed'
+        if state.get('stage') in ('dataset_ready', 'dataset_writing', 'dataset_complete'):
+            try:
+                current_review(state, project)
+                rt.harness.enforce_delivery((state.get('harness') or {}).get('files'), project, 'dataset', state.get('rows', []),
+                                            dataset_review_id=state.get('review_id'))
+                harness_status = 'passed_current'
+            except (ValueError, KeyError, TypeError, OSError) as exc:
+                harness_status = 'review_required'
+                blockers.append('Query harness: ' + str(exc))
         if args.section:
             out = {key: state.get(key) for key in ('project_key', 'stage', 'review_id')}
             out.update(project_changed=stale, data=state.get(args.section))
@@ -777,16 +865,10 @@ def main():
                        append_batch_count=len(state.get('append_history', [])),
                        pending_batch_count=len((state.get('delivery') or {}).get('pending_batches', [])),
                        conflict_count=len((state.get('delivery') or {}).get('conflicts', [])),
-                       next_action=('blocked:' + blockers[0] if blockers else
-                                    ('confirm_review' if state.get('stage') == 'showcase_feedback_pending'
-                                     or (state.get('review_id') and
-                                         (state.get('confirmation') or {}).get('review_id') != state.get('review_id'))
-                                     else 'deliver' if state.get('stage') == 'dataset_ready' else
-                                     'append_or_save' if state.get('stage') == 'dataset_generating' else
-                                     'review')))
+                       **continuation_route(project, state, document_error, harness_status))
         else:
             out = copy.deepcopy(state)
-        out.update(project_changed=stale, blocked=bool(blockers), blocked_reasons=blockers)
+        out.update(project_changed=stale, blocked=bool(blockers), blocked_reasons=blockers, harness_status=harness_status)
         print(json.dumps(out, ensure_ascii=False, indent=2))
         return
     if args.command == 'rows':
@@ -806,7 +888,8 @@ def main():
         print(json.dumps(out, ensure_ascii=False, indent=2))
         return
     if args.command == 'export-base':
-        out = export_base(project, state, args.output_dir, args.batch_size)
+        out = export_base(project, state, args.output_dir, args.batch_size, args.harness)
+        rt.save(path, state)
         print(json.dumps(out, ensure_ascii=False, indent=2))
         return
     if args.command == 'diagnostic':
@@ -818,6 +901,11 @@ def main():
     if args.command == 'review':
         source = Path(args.input).resolve()
         review = review_input(rt.read(source), source, project)
+        previous_review = state.get('review') or {}
+        if (previous_review.get('showcase_content_digest')
+                and previous_review['showcase_content_digest'] != review['showcase_content_digest']):
+            require((previous_review.get('source_readback') or {}).get('sha256') != review['source_readback']['sha256'],
+                    'Showcase content changed; save a fresh actual readback before refreshing its review')
         fingerprint = project_fingerprint(project)
         review_id = review_digest(review, fingerprint)
         if state.get('review_id') != review_id or state.get('project_fingerprint') != fingerprint:
@@ -836,6 +924,7 @@ def main():
         require(nonempty(args.authorization), 'Actual explicit user confirmation is required')
         require(args.review_id == state.get('review_id'), 'Confirmation does not match current showcase review')
         require(state.get('project_fingerprint') == project_fingerprint(project), 'Project changed; refresh review')
+        require(showcase_review_current(state.get('review') or {}, project), 'Showcase content changed; refresh review')
         require(evidence_current(state.get('review', {}).get('source_readback', {})), 'Review source changed; refresh review')
         require(state['review_id'] == review_digest(state['review'], state['project_fingerprint']), 'Review was altered; refresh it')
         # Retrying the same acknowledgement must not regress a finished delivery.
@@ -909,6 +998,10 @@ def main():
             delivery = merge_delivery(state, data, source)
             if args.complete:
                 validate_rows(state['rows'], project['bmk_plan'], state['review']['examples'], complete=True)
+                proof = rt.harness.enforce_delivery(data.get('harness') or (state.get('harness') or {}).get('files'), project, 'dataset', state['rows'], source.parent,
+                                                    dataset_review_id=state.get('review_id'))
+                state['harness'] = proof
+                delivery['harness_proof'] = proof
                 require(all(delivery.get(key) for key in ('base_token', 'base_url', 'table_id')), 'Actual Base and table ids required')
                 require(set(delivery.get('field_ids', {})) == set(FIELDS), 'All seven field ids required')
                 require(set(delivery.get('record_ids', {})) == {row['id'] for row in state['rows']}, 'All record ids required')

@@ -19,6 +19,7 @@ RuleReader = MODULE["RuleReader"]
 RuleError = MODULE["RuleError"]
 PARTS = MODULE["PARTS"]
 STAGES = MODULE["STAGES"]
+ACTIONS = MODULE["ACTIONS"]
 RULE_FILES = MODULE["RULE_FILES"]
 MAX_PART_BYTES = MODULE["MAX_PART_BYTES"]
 
@@ -52,6 +53,83 @@ def tree_snapshot(root):
 
 
 class StageReaderTests(unittest.TestCase):
+    def test_action_navigation_keeps_quality_and_separates_generation_from_scoring(self):
+        quality = {"quality-core", "quality-dimensions", "business-evidence", "query-hard",
+                   "query-naturalness", "query-labels", "query-acceptance"}
+        for stage in ("document", "showcase", "dataset"):
+            draft = ACTIONS[stage]["draft"]
+            self.assertTrue(quality <= set(draft.required))
+            self.assertIn("query-expression", draft.required)
+            self.assertTrue({"expression-command", "harness-freeze", "harness-binding", "harness-dispatch"}
+                            <= set(draft.first_use))
+            self.assertFalse({"harness-item", "harness-set", "harness-command"} & set(draft.required))
+            item, group = ACTIONS[stage]["review-item"], ACTIONS[stage]["review-set"]
+            review_quality = {"review-quality", "review-language", "quality-dimensions", "query-hard",
+                              "query-acceptance", "query-labels", "harness-explicit", "harness-review-reading"}
+            other_roles = {"query-expression", "query-source", "expression-review", "harness-dispatch",
+                           "harness-freeze", "harness-merge", "harness-binding", "harness-command"}
+            for plan in (item, group):
+                self.assertTrue(review_quality <= set(plan.required))
+                self.assertFalse(other_roles & set(plan.required + plan.first_use))
+                self.assertIn("harness-report", plan.first_use)
+                self.assertTrue({"business-evidence", "quality-core"} <= set(plan.conditional))
+            self.assertEqual(item.required[0], "harness-item")
+            self.assertNotIn("harness-set", item.required)
+            self.assertIn("harness-examples", item.first_use)
+            self.assertEqual(group.required[0], "harness-set")
+            self.assertNotIn("harness-item", group.required)
+            self.assertIn("template-capacity", group.required)
+            self.assertIn("review-set-quality", group.required)
+            self.assertIn("harness-distribution", group.first_use)
+            merge = ACTIONS[stage]["merge"]
+            self.assertIn("harness-merge", merge.required)
+            self.assertFalse({"harness-item", "harness-set"} & set(merge.required + merge.first_use))
+        for stage in ("document", "showcase", "deliver", "dataset-deliver"):
+            write = ACTIONS[stage]["write"]
+            self.assertIn("harness-binding", write.required)
+            self.assertFalse({"harness-item", "harness-set", "harness-command"} & set(write.required + write.first_use))
+        first_board_write = invoke("document", "--action", "write", "--part", "board-write")
+        self.assertEqual(first_board_write.returncode, 0, first_board_write.stderr.decode())
+        self.assertIn("交付前的画板写入授权", first_board_write.stdout.decode())
+        self.assertIn("examples", ACTIONS["showcase"]["draft"].required)
+        self.assertIn("dataset-production", ACTIONS["dataset"]["draft"].required)
+        self.assertNotIn("harness-item", STAGES["bmk"][1])
+
+    def test_default_action_menu_is_short_and_does_not_eagerly_output_rules(self):
+        reader = RuleReader()
+        for stage in ACTIONS:
+            result = invoke(stage)
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+            self.assertLess(len(result.stdout), 2000)
+            self.assertNotIn(reader.section("query", "一、硬性限制")[1].encode(), result.stdout)
+            if "draft" not in ACTIONS[stage]:
+                self.assertNotIn("draft →".encode(), result.stdout)
+            for action in ACTIONS[stage]:
+                menu = invoke(stage, "--action", action)
+                self.assertEqual(menu.returncode, 0, menu.stderr.decode())
+                self.assertNotIn(reader.section("query", "一、硬性限制")[1].encode(), menu.stdout)
+
+    def test_action_selected_part_retains_original_text_and_legacy_lookup(self):
+        for stage, actions in ACTIONS.items():
+            for action, plan in actions.items():
+                for part in plan.required + plan.first_use + plan.conditional:
+                    self.assertIn(part, STAGES[stage][1])
+        selected = invoke("showcase", "--action", "review-item", "--part", "harness-item")
+        legacy = invoke("showcase", "--part", "harness-item")
+        self.assertEqual(selected.returncode, 0, selected.stderr.decode())
+        self.assertEqual(selected.stdout, legacy.stdout)
+        catalogue = invoke("showcase", "--catalog")
+        self.assertEqual(catalogue.returncode, 0)
+        self.assertIn(b"harness-item", catalogue.stdout)
+
+    def test_unknown_action_and_role_mismatch_do_not_fall_back_to_full_stage(self):
+        for request in (("showcase", "--action", "unknown"), ("bmk", "--action", "draft"),
+                        ("showcase", "--action", "draft", "--part", "harness-item"),
+                        ("--action", "merge"), ("showcase", "--catalog", "--action", "draft")):
+            result = invoke(*request)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(result.stdout)
+
     def test_all_real_routes_resolve_unique_complete_sections_within_limit(self):
         reader = RuleReader()
         result = invoke("--check")
@@ -127,7 +205,7 @@ class StageReaderTests(unittest.TestCase):
         self.assertIn("不提供当前三方服务的中文用户分布", source)
         naturalness = reader.section("query", "二、自然度要求")[1]
         self.assertIn("信息密度和意图前置程度", naturalness)
-        self.assertIn("不能模拟逐步透露信息", naturalness)
+        self.assertIn("不能依赖模型回复后的补答", naturalness)
 
     def test_narrow_routes_do_not_pull_in_upstream_planning(self):
         reader = RuleReader()

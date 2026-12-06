@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 
+import harness_contract_fixtures as fixture
+
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/dataset_workflow.py'
 FIELDS = ('Query', '维度', '场景分布', '用户场景', '能力', '预置信息', 'Rubrics')
 
@@ -44,6 +46,8 @@ class DatasetWorkflow(unittest.TestCase):
                         'readback_evidence': 'prior-document.json', 'board_preview_evidence': 'prior-board.png',
                         'showcase_quality_review': 'prior-quality.json'},
         }
+        self.harness_revision = 0
+        self.attach_showcase_fixture(self.project)
         self.project_path = self.write('state.json', self.project)
         self.original = self.project_path.read_bytes()
         self.raw = self.write('source-readback.json', {'document_id': 'doc', 'revision': 8, 'rows': [self.rows[0]]})
@@ -52,6 +56,32 @@ class DatasetWorkflow(unittest.TestCase):
         self.delivery = {'base_token': 'base', 'base_url': 'https://example.org/base/base', 'table_id': 'table',
                          'field_ids': {name: 'field' + str(i) for i, name in enumerate(FIELDS)},
                          'record_ids': {row['id']: 'record-' + row['id'] for row in self.rows}}
+
+    def make_harness_fixture(self, project, rows, stage):
+        self.harness_revision += 1
+        review_id = None
+        if stage == 'dataset':
+            review_id = json.loads(self.project_path.with_name('dataset-state.json').read_text())['review_id']
+        return fixture.bundle(self.root, project, rows, stage, self.harness_revision, review_id)
+
+    def attach_showcase_fixture(self, project):
+        rows = fixture.showcase_rows(project)
+        project['outputs']['showcase_rows'] = str(self.write('showcase-fixture-rows.json', {'rows': rows}))
+        project['outputs']['showcase_harness'] = self.make_harness_fixture(project, rows, 'showcase')
+
+    def complete_runtime_document_fixture(self):
+        # A new current-context fixture represents re-review after a deliberate
+        # state change; this never re-labels an old report as current.
+        current = json.loads(self.project_path.read_text())
+        current['outputs'].update(copy.deepcopy(self.project['outputs']))
+        self.attach_showcase_fixture(current)
+        self.run_runtime('outputs', self.runtime_key, '--input',
+                         self.write('outputs.json', current['outputs']), '--complete')
+
+    def dataset_harness_fixture(self):
+        current = json.loads(self.project_path.read_text())
+        stored = json.loads(self.project_path.with_name('dataset-state.json').read_text())
+        return self.make_harness_fixture(current, stored['rows'], 'dataset')
 
     @staticmethod
     def row(rid, aid, dimension):
@@ -81,6 +111,7 @@ class DatasetWorkflow(unittest.TestCase):
 
     def completion_input(self, rows=None):
         data = copy.deepcopy(self.delivery)
+        data['harness'] = self.dataset_harness_fixture()
         data['readback_rows'] = str(self.write('normalized-readback.json', {'rows': rows if rows is not None else self.rows}))
         for field in ('readback_evidence', 'quality_review', 'document_link_readback'):
             data[field] = str(self.write(field + '.json', {'actual_readback': field}))
@@ -101,7 +132,7 @@ class DatasetWorkflow(unittest.TestCase):
                             self.write('scenarios.json', [{'id': 'u', 'name': '办公', 'purpose': '完成办公任务'}])))
         self.confirm_runtime(self.run_runtime('propose', self.runtime_key, '--kind', 'bmk', '--input',
                             self.write('plan.json', plan or self.plan)))
-        self.run_runtime('outputs', self.runtime_key, '--input', self.write('outputs.json', self.project['outputs']), '--complete')
+        self.complete_runtime_document_fixture()
 
     def init_runtime_project(self):
         self.scope_input = {'input_document_type': 'evaluation_description',
@@ -131,6 +162,113 @@ class DatasetWorkflow(unittest.TestCase):
         self.assertEqual((self.root / 'dataset-state.json').read_bytes(), before)
         self.assertEqual(self.project_path.read_bytes(), self.original)
 
+    def test_summary_routes_user_gates_internal_review_write_resume_and_completion(self):
+        def route(action, stage, user_input):
+            result = self.run_cli('state', '--summary')
+            self.assertEqual((result['next_action'], result['next_stage'], result['user_input_required']),
+                             (action, stage, user_input))
+        route('collect_feedback', 'dataset-review', True)
+        reviewed = self.start(confirm=False)
+        route('confirm_review', 'dataset-review', True)
+        self.run_cli('confirm', '--review-id', reviewed['review_id'], '--authorization', '开始生成')
+        route('append_or_save', 'dataset', False)
+        self.save_rows()
+        route('review_queries', 'dataset', False)
+        proof = self.dataset_harness_fixture()
+        self.run_cli('export-base', '--output-dir', self.root / 'export', '--harness', self.write('bundle.json', proof))
+        route('deliver', 'dataset-deliver', False)
+        self.run_cli('delivery', '--input', self.write('identity.json', self.delivery))
+        route('resume_delivery', 'dataset-deliver', False)
+        self.run_cli('delivery', '--input', self.completion_input(), '--complete')
+        route('complete', 'dataset-deliver', False)
+        # Replaying a confirmed acknowledgement must not reopen a completed stage.
+        self.run_cli('confirm', '--review-id', reviewed['review_id'], '--authorization', '开始生成')
+        route('complete', 'dataset-deliver', False)
+
+    def test_changed_feedback_rejects_old_harness_even_when_queries_unchanged(self):
+        old_review = self.start()
+        self.save_rows()
+        old_proof = self.write('old-bundle.json', self.dataset_harness_fixture())
+        self.run_cli('export-base', '--output-dir', self.root / 'old-export', '--harness', old_proof)
+        self.review['feedback'] = [{'text': '缩减重复交代，保留真实条件', 'applies_to': 'all'}]
+        new_review = self.start()
+        self.assertNotEqual(old_review['review_id'], new_review['review_id'])
+        self.save_rows()
+        result = self.run_cli('export-base', '--output-dir', self.root / 'stale-export', '--harness', old_proof, fails=True)
+        self.assertIn('feedback changed', result['error'])
+        self.assertFalse((self.root / 'stale-export').exists())
+        summary = self.run_cli('state', '--summary')
+        self.assertEqual(summary['next_action'], 'review_queries')
+        self.assertFalse(summary['user_input_required'])
+        fresh = self.write('new-bundle.json', self.dataset_harness_fixture())
+        self.run_cli('export-base', '--output-dir', self.root / 'new-export', '--harness', fresh)
+
+    def test_runtime_summary_detects_stale_showcase_and_only_hands_off_when_current(self):
+        self.init_runtime_project()
+        summary = self.run_runtime('state', self.runtime_key, '--summary')
+        self.assertEqual(summary['next_action'], 'read_dataset_state')
+        self.assertFalse(summary['user_input_required'])
+        project = json.loads(self.project_path.read_text())
+        rows_path = Path(project['outputs']['showcase_rows'])
+        rows = json.loads(rows_path.read_text())
+        rows['rows'][0]['query'] += ' 修改'
+        rows_path.write_text(json.dumps(rows))
+        summary = self.run_runtime('state', self.runtime_key, '--summary')
+        self.assertEqual(summary['next_action'], 'review_showcase')
+        self.assertEqual(summary['showcase_harness_status'], 'review_required')
+        self.assertFalse(summary['user_input_required'])
+
+    def test_dataset_context_requires_current_project_and_confirmation(self):
+        self.start()
+        result = subprocess.run([sys.executable, str(SCRIPT.with_name('query_harness.py')), 'context',
+                                 '--project-state', str(self.project_path), '--dataset-state',
+                                 str(self.project_path.with_name('dataset-state.json'))], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        state = self.run_cli('state')
+        self.assertEqual(json.loads(result.stdout)['dataset_review_id'], state['review_id'])
+
+    def test_legacy_showcase_rule_returns_to_internal_review(self):
+        self.init_runtime_project()
+        project = json.loads(self.project_path.read_text())
+        snapshot_path = Path(project['outputs']['showcase_harness']['snapshot'])
+        snapshot = json.loads(snapshot_path.read_text())
+        snapshot['rule_version'] = 'query-harness-v1'
+        snapshot_path.write_text(json.dumps(snapshot))
+        summary = self.run_runtime('state', self.runtime_key, '--summary')
+        self.assertEqual(summary['showcase_harness_status'], 'review_required')
+        self.assertEqual(summary['next_action'], 'review_showcase')
+        self.assertFalse(summary['user_input_required'])
+
+    def test_legacy_dataset_rule_cannot_reuse_passed_export(self):
+        self.start()
+        self.save_rows()
+        proof = self.dataset_harness_fixture()
+        proof_path = self.write('v2-bundle.json', proof)
+        self.run_cli('export-base', '--output-dir', self.root / 'before-migration', '--harness', proof_path)
+        snapshot_path = Path(proof['snapshot'])
+        snapshot = json.loads(snapshot_path.read_text())
+        snapshot['rule_version'] = 'query-harness-v1'
+        snapshot_path.write_text(json.dumps(snapshot))
+        summary = self.run_cli('state', '--summary')
+        self.assertEqual(summary['harness_status'], 'review_required')
+        self.assertEqual(summary['next_action'], 'review_queries')
+        self.assertFalse(summary['user_input_required'])
+        self.run_cli('export-base', '--output-dir', self.root / 'after-migration',
+                     '--harness', proof_path, fails=True)
+        self.assertFalse((self.root / 'after-migration').exists())
+
+    def test_runtime_document_refresh_precedes_old_showcase_review(self):
+        self.init_runtime_project()
+        project = json.loads(self.project_path.read_text())
+        project.update(stage='document_pending', outputs_stale=True)
+        project['outputs']['showcase_harness']['set_report'] = str(self.root / 'missing-old-report.json')
+        self.project_path.write_text(json.dumps(project))
+        summary = self.run_runtime('state', self.runtime_key, '--summary')
+        self.assertEqual(summary['showcase_harness_status'], 'review_required')
+        self.assertEqual(summary['next_action'], 'prepare_or_verify_document')
+        self.assertEqual(summary['next_stage'], 'document')
+        self.assertFalse(summary['user_input_required'])
+
     def test_document_and_whiteboard_delivery_are_prerequisites(self):
         self.project['outputs'].pop('board_preview_evidence')
         self.write('state.json', self.project)
@@ -156,6 +294,15 @@ class DatasetWorkflow(unittest.TestCase):
         result = self.run_cli('delivery', '--input', self.completion_input(), '--complete')
         self.assertEqual(result['stage'], 'dataset_complete')
         self.assertEqual(self.project_path.read_bytes(), self.original)
+
+    def test_save_rejects_quotes_in_query_and_preserves_quoted_materials(self):
+        self.start()
+        self.rows[1]['query'] = '帮我找一下「差旅」文件夹。'
+        self.assertIn('q2 第 1 轮', str(self.save_rows(fails=True)))
+        self.rows[1]['query'] = '帮我找一下差旅文件夹。'
+        self.rows[1]['preconditions'] = '账号已有「差旅」文件夹。'
+        self.rows[1]['rubrics'] = ['返回“差旅”文件夹的链接。']
+        self.assertTrue(self.save_rows()['complete'])
 
     def test_append_seeds_approved_examples_and_is_idempotent(self):
         self.start()
@@ -242,6 +389,79 @@ class DatasetWorkflow(unittest.TestCase):
         self.assertEqual(stored['document_revision'], 9)
         self.assertTrue(stored['source_readback']['path'].endswith('revision-9.json'))
 
+    def refresh_runtime_showcase(self, edit):
+        project = json.loads(self.project_path.read_text())
+        rows = json.loads(Path(project['outputs']['showcase_rows']).read_text())['rows']
+        edit(rows)
+        project['outputs']['showcase_rows'] = str(self.write('changed-showcase.json', {'rows': rows}))
+        project['outputs']['showcase_harness'] = self.make_harness_fixture(project, rows, 'showcase')
+        self.run_runtime('outputs', self.runtime_key, '--input',
+                         self.write('changed-outputs.json', project['outputs']), '--complete')
+        return rows
+
+    def test_changed_current_showcase_blocks_old_dataset_even_after_fresh_showcase_review(self):
+        self.init_runtime_project()
+        old = self.start()
+        self.save_rows()
+        old_proof = self.write('old-dataset-proof.json', self.dataset_harness_fixture())
+        self.run_cli('export-base', '--output-dir', self.root / 'before-showcase-edit', '--harness', old_proof)
+        current_rows = self.refresh_runtime_showcase(lambda rows: rows[0].update(query='修改后的已认可示例'))
+        # Runtime has re-reviewed and delivered the updated document. That does
+        # not stand in for the user's existing Showcase confirmation checkpoint.
+        summary = self.run_cli('state', '--summary')
+        self.assertTrue(summary['blocked'])
+        self.assertFalse(summary['project_changed'])
+        self.assertEqual(summary['next_action'], 'refresh_review')
+        self.assertEqual(summary['next_stage'], 'dataset-review')
+        self.assertEqual(summary['harness_status'], 'review_required')
+        self.run_cli('confirm', '--review-id', old['review_id'], '--authorization', '确认', fails=True)
+        result = self.run_cli('export-base', '--output-dir', self.root / 'blocked-export', '--harness', old_proof, fails=True)
+        self.assertIn('Showcase content changed', result['error'])
+        self.assertFalse((self.root / 'blocked-export').exists())
+        # An old readback/examples pair may not be relabelled with a new digest.
+        result = self.run_cli('review', '--input', self.write('stale-showcase-review.json', self.review), fails=True)
+        self.assertIn('Retained example differs', result['error'])
+        self.review['examples'] = [copy.deepcopy(current_rows[0])]
+        self.review['source_readback'] = str(self.write('new-showcase-readback.json', {'rows': current_rows}))
+        self.review['document_revision'] = 9
+        refreshed = self.start(confirm=False)
+        self.assertNotEqual(refreshed['review_id'], old['review_id'])
+        self.assertEqual(self.run_cli('state', '--summary')['next_action'], 'confirm_review')
+        self.run_cli('confirm', '--review-id', refreshed['review_id'], '--authorization', '确认修改后的示例')
+        self.rows[0] = copy.deepcopy(current_rows[0])
+        self.save_rows()
+        result = self.run_cli('export-base', '--output-dir', self.root / 'stale-proof-export', '--harness', old_proof, fails=True)
+        self.assertIn('feedback changed', result['error'])
+        new_proof = self.write('new-dataset-proof.json', self.dataset_harness_fixture())
+        self.run_cli('export-base', '--output-dir', self.root / 'current-export', '--harness', new_proof)
+        self.assertFalse(self.run_cli('state', '--summary')['blocked'])
+
+    def test_current_showcase_order_and_evidence_refresh_preserve_confirmation(self):
+        self.init_runtime_project()
+        old = self.start()
+        self.save_rows()
+        proof = self.write('unchanged-dataset-proof.json', self.dataset_harness_fixture())
+        self.run_cli('export-base', '--output-dir', self.root / 'before-layout', '--harness', proof)
+        self.refresh_runtime_showcase(lambda rows: rows.reverse())
+        summary = self.run_cli('state', '--summary')
+        self.assertFalse(summary['blocked'])
+        self.assertEqual(summary['harness_status'], 'passed_current')
+        self.assertEqual(summary['review_id'], old['review_id'])
+        self.assertEqual(summary['next_action'], 'deliver')
+        self.run_cli('export-base', '--output-dir', self.root / 'after-layout', '--harness', proof)
+
+    def test_unretained_showcase_semantic_change_also_requires_review(self):
+        self.init_runtime_project()
+        old = self.start()
+        self.save_rows()
+        self.refresh_runtime_showcase(lambda rows: rows[-1].update(rubrics=['更新了示例判分要点']))
+        summary = self.run_cli('state', '--summary')
+        self.assertTrue(summary['blocked'])
+        self.assertEqual(summary['next_action'], 'refresh_review')
+        self.run_cli('confirm', '--review-id', old['review_id'], '--authorization', '确认', fails=True)
+        result = self.run_cli('review', '--input', self.write('unchanged-old-readback-review.json', self.review), fails=True)
+        self.assertIn('fresh actual readback', result['error'])
+
     def test_feedback_on_removed_source_case_is_preserved(self):
         self.review['source_case_ids'] = ['q1', 'q2']
         self.review['feedback'] = [{'text': '第二题重复，不保留', 'applies_to': 'cases', 'case_ids': ['q2']}]
@@ -275,7 +495,12 @@ class DatasetWorkflow(unittest.TestCase):
         self.run_runtime('set-scope', self.runtime_key, '--input', self.write('wording.json', self.scope_input),
                          '--presentation-only', '--reason', '仅同义措辞，业务范围不变')
         self.assertTrue(self.run_cli('state', '--summary')['blocked'])  # document update is still required
-        self.run_runtime('outputs', self.runtime_key, '--input', self.write('outputs.json', self.project['outputs']), '--complete')
+        self.complete_runtime_document_fixture()
+        # Presentation changes preserve user confirmation, but the acceptance
+        # report is bound to the exact current project context. Supply a fresh
+        # synthetic protocol fixture before expecting an unblocked delivery.
+        self.run_cli('export-base', '--output-dir', self.root / 'presentation-export',
+                     '--harness', self.write('current-harness.json', self.dataset_harness_fixture()))
         summary = self.run_cli('state', '--summary')
         self.assertFalse(summary['project_changed'])
         self.assertFalse(summary['blocked'])
@@ -308,7 +533,13 @@ class DatasetWorkflow(unittest.TestCase):
         plan['cells'] = plan['cells'][:2]
         self.run_runtime('invalidate', self.runtime_key, '--from-stage', 'bmk', '--reason', '用户确认减少总题量')
         self.confirm_runtime(self.run_runtime('propose', self.runtime_key, '--kind', 'bmk', '--input', self.write('reduced.json', plan)))
-        self.run_runtime('outputs', self.runtime_key, '--input', self.write('outputs.json', self.project['outputs']), '--complete')
+        self.complete_runtime_document_fixture()
+        # A new plan can alter Showcase labels/content. Collect its actual new
+        # readback before asking for the existing Showcase confirmation again.
+        current = json.loads(self.project_path.read_text())
+        self.review['source_readback'] = str(self.write('reduced-showcase-readback.json',
+            json.loads(Path(current['outputs']['showcase_rows']).read_text())))
+        self.review['document_revision'] = 9
         self.start()
         self.save_rows(self.rows[:2])
         self.delivery['record_ids'].pop('q3')
@@ -403,7 +634,8 @@ class DatasetWorkflow(unittest.TestCase):
     def _export_fixture(self):
         self.start()
         self.save_rows()
-        result = self.run_cli('export-base', '--output-dir', self.root / 'base-export', '--batch-size', '2')
+        result = self.run_cli('export-base', '--output-dir', self.root / 'base-export', '--batch-size', '2',
+                              '--harness', self.write('dataset-harness.json', self.dataset_harness_fixture()))
         plan = json.loads((self.root / 'base-export' / 'export-plan.json').read_text())
         remote = []
         for batch in plan['batches']:

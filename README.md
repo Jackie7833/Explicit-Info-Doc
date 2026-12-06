@@ -12,7 +12,7 @@
 ~/.codex/skills/Explicit-Info-Doc/SKILL.md
 ```
 
-也可以下载发布压缩包，将其中的 `Explicit-Info-Doc` 文件夹放入该目录。已有安装时先备份旧目录，避免直接覆盖个人修改。保留 `references`、`scripts` 和 `agents` 的相对路径。
+也可以[下载最新发布压缩包](https://github.com/Jackie7833/Explicit-Info-Doc/releases/latest)，将其中的 `Explicit-Info-Doc` 文件夹放入该目录。已有安装时先备份旧目录，避免直接覆盖个人修改。保留 `references`、`scripts` 和 `agents` 的相对路径。
 
 在 Codex 中选择「三方服务Explicit Info」，或输入以下调用内容，并附上一份来源链接：
 
@@ -25,7 +25,7 @@ $Explicit-Info-Doc
 
 ## 使用前准备
 
-- 本包的四个脚本使用 Python 3 标准库；外部读写依赖可用的 `lark-cli`。
+- 本包的脚本使用 Python 3 标准库；外部读写依赖可用的 `lark-cli`。
 - 安装并配置 `lark-doc`、`lark-apps`、`lark-whiteboard`、`lark-shared`、`lark-base`；来源涉及电子表格时还需 `lark-sheets`。技能按阶段使用，不要求每次全部加载。
 - 当前飞书账号需具备对应来源、妙搭项目及交付资源的访问权限。安装技能不等于已取得资源权限。
 - PRD 入口默认连接包内配置的共用妙搭应用。迁移应用时按[连接约定](references/rules/应用连接与状态管理.md)使用独立配置与状态目录。说明文档入口不依赖妙搭。
@@ -37,9 +37,9 @@ $Explicit-Info-Doc
 PRD → 解析业务功能 → 妙搭编辑与 PM 确认 ─┐
                                       ├→ 用户场景确认 → BMK 确认
 已有评测说明 → 整理范围 → 用户确认 ──────┘
-→ 说明文档、画板和十道 Showcase
+→ 说明文档、画板和十道 Showcase → 冻结并双路审阅
 → 用户确认示例与修改方向
-→ 保留认可题、补齐评测集 → 飞书多维表格
+→ 保留认可题、补齐评测集 → 冻结并双路审阅 → 飞书多维表格
 ```
 
 Showcase 展示 4 道广度、3 道厚度、3 道深度题；完整评测集使用用户确认的 BMK 配比。所有题目遵循单轮自足、题目价值、自然度、业务价值，以及整集难度、覆盖和多样性要求。具体执行以 [SKILL.md](SKILL.md) 和阶段规则为准。
@@ -56,6 +56,7 @@ Showcase 展示 4 道广度、3 道厚度、3 道深度题；完整评测集使�
 | `scripts/source_snapshot.py` | 解析来源结构并提取证据快照 |
 | `scripts/runtime.py` | 项目状态、妙搭连接和结构校验 |
 | `scripts/dataset_workflow.py` | 示例反馈、题目补齐、Base 导出与回读对账 |
+| `scripts/query_harness.py` | 冻结候选、读取审阅证据、汇总双路报告 |
 | `tests/` | 确定性行为的回归测试 |
 
 模型负责业务归纳、配比、题目设计和语义验收；脚本负责结构、数量、状态与对账。脚本通过不代表题目质量或真实执行已经验收。

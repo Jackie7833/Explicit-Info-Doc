@@ -2,7 +2,7 @@
 """Read exact sections of the bundled rules, without following their links.
 
 The mapping below is an index, not another copy of the business rules. Only the
-five Markdown rule files are opened; no state, attachments, or remote resources
+indexed Markdown rule files are opened; no state, attachments, or remote resources
 are read. Section bodies, including their nested headings, are preserved.
 """
 
@@ -21,6 +21,9 @@ RULE_FILES = {
     "bmk": "references/rules/用户场景与BMK规划.md",
     "doc": "references/rules/文档撰写与验收.md",
     "query": "references/rules/Query构建与验收.md",
+    "expression": "references/rules/Query表达规划.md",
+    "harness": "references/rules/Query交付验收.md",
+    "harness_examples": "references/rules/Query验收校准样例.md",
 }
 
 
@@ -123,6 +126,79 @@ PARTS = {
     "query-naturalness": Part("Query 自然度与信息组织", (
         ("query", "二、自然度要求"),
     )),
+    "review-quality": Part("题目价值、真实性、业务价值和任务证据", (
+        ("bmk", "逐题质量判断"),
+        ("bmk", "定向补查与逐题判断"),
+    )),
+    "review-set-quality": Part("整套难度、覆盖、多样性与评测投入", (
+        ("bmk", "3. 整体质量：适当难度、有效覆盖、多样性"),
+    )),
+    "review-language": Part("自然口吻、信息位置与表达改写的语义保护", (
+        ("query", "1. 像真实用户会发送的话"),
+        ("query", "2. 信息位置灵活"),
+        ("query", "3. 任务事实与表达方式分开"),
+    )),
+    "query-expression": Part("生成前的场景专用脚本、随机分布与成句复核", (
+        ("expression", "生成前流程"),
+    )),
+    "expression-review": Part("主Agent派发两个Subagent、同版并行审阅及返修复验", (
+        ("harness", "同版并行审阅"),
+        ("harness", "证据合并与定向返修"),
+    )),
+    "harness-item": Part("单题四维、0/1/2分档与可接受边界占比", (
+        ("harness", "单题标准与交付门槛"),
+    )),
+    "harness-set": Part("整套八维、适用项最低分与素材/挑战/表达分布", (
+        ("harness", "整套标准与交付门槛"),
+    )),
+    "harness-explicit": Part("Explicit当前启用的生成后和交付前适配", (
+        ("harness", "Explicit 适配"),
+    )),
+    "harness-context": Part("角色交接、完整覆盖与有界读取（首次/恢复时）", (
+        ("harness", "按角色加载与有界续接"),
+    )),
+    "harness-review-reading": Part("当前证据定位、全量题目分页及审阅记录续接", (
+        ("harness", "审阅读取与分页记录"),
+    )),
+    "harness-dispatch": Part("主 Agent 冻结后派发独立审阅、复验交接", (
+        ("harness", "主 Agent 派发约定"),
+    )),
+    "harness-freeze": Part("构造和冻结候选，登记依赖文件", (
+        ("harness", "冻结输入"),
+    )),
+    "harness-binding": Part("当前范围/BMK、用户认可及正式交付证据绑定", (
+        ("harness", "正式交付绑定"),
+    )),
+    "harness-merge": Part("合并命令、结果判断、按题返修与复验", (
+        ("harness", "证据合并与定向返修"),
+        ("harness", "合并执行"),
+    )),
+    "template-capacity": Part("整套审阅的实际模板容量及边界，不加载脚本制作说明", (
+        ("expression", "动态模板配额"),
+        ("expression", "全组统计与边界"),
+    )),
+    "harness-command": Part("冻结/报告/校验CLI及文档与Base门禁（首次执行读取）", (
+        ("harness", "执行接口"),
+    )),
+    "harness-report": Part("独立审阅报告的同版身份、覆盖ID与证据字段", (
+        ("harness", "审阅报告契约"),
+    )),
+    "harness-examples": Part("首次或判分分歧时的四维校准", (
+        ("harness_examples", "四维标准卡"),
+        ("harness_examples", "校准如何使用"),
+    )),
+    "harness-deletion": Part("删减与必要限制判断边界（按需）", (
+        ("harness_examples", "删减边界"),
+    )),
+    "harness-order": Part("信息后补、口语与鲁棒性保护边界（按需）", (
+        ("harness_examples", "信息顺序与口语保护"),
+    )),
+    "harness-distribution": Part("整套素材和推理同构判断边界（按需）", (
+        ("harness_examples", "整套分布边界"),
+    )),
+    "expression-command": Part("每场景脚本产物、执行接口与版本记录（首次使用时读取）", (
+        ("expression", "数据结构与命令"),
+    )),
     "query-labels": Part("Query 维度、标签、环境与 Rubrics", (
         ("query", "三、维度、标签与题目组织"),
         ("query", "四、环境信息与 Rubrics"),
@@ -194,24 +270,89 @@ STAGES = {
     "bmk": ("BMK 规划与修订", ("query-feasibility", "quality-core", "quality-dimensions", "business-evidence", "allocation")),
     "document": ("完整文档撰写", (
         "document-base", "distribution", "quality-core", "quality-dimensions", "business-evidence", "query-source", "query-hard",
-        "query-naturalness", "query-labels", "query-output", "query-acceptance", "examples", "document-finish")),
+        "query-naturalness", "query-expression", "expression-command", "expression-review", "harness-item", "harness-set", "harness-explicit", "harness-command", "harness-examples", "harness-deletion", "harness-order", "harness-distribution", "query-labels", "query-output", "query-acceptance", "examples", "document-finish")),
     "showcase": ("十道示例设计与验收", (
-        "query-source", "query-hard", "query-naturalness", "query-labels", "query-output", "query-acceptance",
+        "query-source", "query-hard", "query-naturalness", "query-expression", "expression-command", "expression-review", "harness-item", "harness-set", "harness-explicit", "harness-command", "harness-examples", "harness-deletion", "harness-order", "harness-distribution", "query-labels", "query-output", "query-acceptance",
         "quality-core", "quality-dimensions", "business-evidence", "examples", "acceptance")),
     "rubrics": ("示例通过标准的纯措辞修订", ("rubric-edit",)),
     "board": ("原画板绘制与修订", ("board-write", "acceptance")),
     "revise": ("修订影响与原产物同步", ("revision-impact", "revision-output")),
-    "deliver": ("最终回读与交付", ("query-hard", "query-labels", "query-acceptance", "acceptance")),
+    "deliver": ("最终回读与交付", ("expression-review", "harness-item", "harness-set", "harness-explicit", "harness-command", "harness-examples", "harness-deletion", "harness-order", "harness-distribution", "query-hard", "query-naturalness", "query-labels", "query-acceptance", "acceptance", "harness-context")),
     "dataset-review": ("文档交付后的示例与意见确认", (
         "query-source", "query-hard", "query-naturalness", "query-labels", "query-output", "query-acceptance",
         "dataset-feedback", "dataset-state-core")),
     "dataset": ("按确认方案补齐完整评测集", (
-        "query-source", "query-hard", "query-naturalness", "query-labels", "query-output", "query-acceptance",
+        "query-source", "query-hard", "query-naturalness", "query-expression", "expression-command", "expression-review", "harness-item", "harness-set", "harness-explicit", "harness-command", "harness-examples", "harness-deletion", "harness-order", "harness-distribution", "query-labels", "query-output", "query-acceptance",
         "quality-core", "quality-dimensions", "business-evidence", "dataset-production", "dataset-state-core",
         "dataset-reconcile")),
     "dataset-deliver": ("多维表格交付与原文档回填", (
-        "dataset-publish", "dataset-state-core")),
+        "expression-review", "harness-item", "harness-set", "harness-explicit", "harness-command", "harness-examples", "harness-deletion", "harness-order", "harness-distribution", "dataset-publish", "dataset-state-core", "query-hard", "query-naturalness", "query-labels", "query-acceptance", "harness-context")),
 }
+
+# This is only a reading index. Business rules remain in the source sections.
+@dataclass(frozen=True)
+class Action:
+    purpose: str
+    required: tuple
+    first_use: tuple = ()
+    conditional: tuple = ()
+
+
+GENERATION = ("quality-core", "quality-dimensions", "business-evidence", "query-source", "query-hard",
+              "query-naturalness", "query-expression", "query-labels", "query-output", "query-acceptance")
+REVIEW_CORE = ("harness-explicit", "harness-review-reading", "query-hard", "query-acceptance",
+               "review-quality", "quality-dimensions", "review-language", "query-labels")
+REVIEW_LOOKUP = ("business-evidence", "quality-core", "harness-deletion", "harness-order")
+DRAFT_HANDOFF = ("expression-command", "harness-freeze", "harness-binding", "harness-dispatch")
+REVIEW_ACTIONS = {
+    "review-item": Action("独立单题审阅；完整批次逐题读", ("harness-item",) + REVIEW_CORE,
+                          ("harness-report", "harness-examples"), REVIEW_LOOKUP),
+    "review-set": Action("独立整套审阅；完整批次与真实分布",
+                         ("harness-set", "review-set-quality", "template-capacity") + REVIEW_CORE,
+                         ("harness-report", "harness-distribution"), REVIEW_LOOKUP),
+    "merge": Action("协调方合并同版结果、定向返修；不代替两路审阅",
+                    ("harness-merge",), (),
+                    ("harness-dispatch", "harness-freeze", "harness-binding", "harness-item", "harness-set",
+                     "harness-explicit", "template-capacity", "harness-examples", "harness-deletion",
+                     "harness-order", "harness-distribution")),
+}
+ACTIONS = {
+    "document": {
+        "draft": Action("按已确认BMK撰写正文与十例；按章节分组读",
+                        ("document-base", "distribution") + GENERATION + ("examples",),
+                        DRAFT_HANDOFF, ("harness-context",)),
+        **REVIEW_ACTIONS,
+        "write": Action("通过审阅后写入、回读文档画板；首次写画板或缺权限证据时补 board-write",
+                        ("harness-binding", "document-finish"), (), ("board-write",)),
+    },
+    "showcase": {
+        "draft": Action("设计或修订十道示例", GENERATION + ("examples",),
+                        DRAFT_HANDOFF, ("harness-context",)),
+        **REVIEW_ACTIONS,
+        "write": Action("示例写回与文档交付核验", ("harness-binding", "acceptance")),
+    },
+    "dataset": {
+        "draft": Action("保留认可题，执行场景脚本后补齐缺口",
+                        GENERATION + ("dataset-production", "dataset-state-core"),
+                        DRAFT_HANDOFF, ("harness-context",)),
+        **REVIEW_ACTIONS,
+    },
+    "deliver": {
+        "write": Action("核验当前报告与实际文档/画板；题目变化转showcase重审",
+                        ("harness-binding", "acceptance")),
+    },
+    "dataset-deliver": {
+        "write": Action("已审全集的Base写入对账与回读；题目变化转dataset重审",
+                        ("harness-binding", "dataset-reconcile", "dataset-publish"),
+                        (), ("dataset-state-core",)),
+    },
+}
+
+# Retain the legacy complete catalogue and direct --part interface.
+for _stage, _actions in ACTIONS.items():
+    _purpose, _parts = STAGES[_stage]
+    _extra = tuple(p for a in _actions.values() for p in a.required + a.first_use + a.conditional)
+    STAGES[_stage] = (_purpose, tuple(dict.fromkeys(_parts + _extra)))
 
 
 class RuleError(ValueError):
@@ -303,9 +444,35 @@ class RuleReader:
             raise RuleError(f"未知分组 {part_id!r}")
         return self.render(PARTS[part_id].sections)
 
-    def menu(self, stage):
+    def menu(self, stage, action=None, catalogue=False):
         purpose, part_ids = STAGES[stage]
-        lines = [f"{stage} — {purpose}；用 {stage} --part <ID> 逐组读取。",
+        if action:
+            if action not in ACTIONS.get(stage, {}):
+                raise RuleError(f"阶段 {stage} 无动作 {action!r}")
+            plan = ACTIONS[stage][action]
+            lines = [f"{stage}/{action} — {plan.purpose}",
+                     f"用 {stage} --action {action} --part <ID> 读取完整原文；不串读其他角色。",
+                     "必读内容须在当前角色上下文内完整有效；首次/恢复/版本变化补读，已压缩内容不视为已读。"]
+            for label, ids in (("本动作必读", plan.required), ("首次使用时读取", plan.first_use),
+                               ("相关疑点或续接时读取", plan.conditional)):
+                lines.append(label + "：")
+                for part_id in ids:
+                    size = len(self.part(part_id).encode("utf-8"))
+                    lines.append(f"- {part_id} | {PARTS[part_id].purpose} | {size} 字节")
+            return "\n".join(lines) + "\n"
+        if stage in ACTIONS and not catalogue:
+            lines = [f"{stage} — {purpose}；先选择当前动作，不一次加载整个阶段。",
+                     f"用 {stage} --action <动作> 查看必读与条件分组；--catalog 仅作完整索引。"]
+            for name, plan in ACTIONS[stage].items():
+                size = sum(len(self.part(p).encode("utf-8")) for p in plan.required)
+                lines.append(f"- {name} | {plan.purpose} | 必读 {len(plan.required)} 组 / {size} 字节")
+            if "draft" in ACTIONS[stage]:
+                lines.append("正常顺序：draft → 同版并行 review-item/review-set → merge及返修复验 → write；dataset写入转dataset-deliver。")
+            else:
+                target = "dataset" if stage == "dataset-deliver" else "showcase"
+                lines.append(f"本阶段只续接写入/回读；有效报告直接核对，受审输入变化才转 {target} 复验，不重新生成或索取已有确认。")
+            return "\n".join(lines) + "\n"
+        lines = [f"{stage} — {purpose}；用 {stage} --part <ID> 按当前动作读取。",
                  "字节数为对应分组实际输出的 UTF-8 大小；引用链接不自动展开。"]
         for part_id in part_ids:
             part = PARTS[part_id]
@@ -324,6 +491,11 @@ class RuleReader:
         unused = PARTS.keys() - referenced
         if missing or unused:
             raise RuleError(f"分组索引不完整：缺失 {sorted(missing)}，未使用 {sorted(unused)}")
+        for stage, actions in ACTIONS.items():
+            for action, plan in actions.items():
+                ids = plan.required + plan.first_use + plan.conditional
+                if len(ids) != len(set(ids)) or not set(ids) <= set(STAGES[stage][1]):
+                    raise RuleError(f"动作 {stage}/{action} 含重复或越阶段分组")
         sizes = {part_id: len(self.part(part_id).encode("utf-8")) for part_id in sorted(referenced)}
         largest = max(sizes, key=sizes.get)
         return (f"通过：{len(STAGES)} 个阶段，{len(sizes)} 个分组；所有引用标题唯一存在，"
@@ -334,6 +506,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", nargs="?", choices=STAGES, help="默认仅显示该阶段的分组目录")
     parser.add_argument("--part", help="只返回指定阶段内一个分组的完整原文")
+    parser.add_argument("--action", help="按draft/review-item/review-set/merge/write定位当前动作")
+    parser.add_argument("--catalog", action="store_true", help="显式查看整个阶段的全部分组索引")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--list", action="store_true", help="列出阶段")
     action.add_argument("--check", action="store_true", help="检查引用与实际输出大小")
@@ -344,12 +518,18 @@ def main(argv=None):
         parser.error("阶段读取不能与 --list、--check 或 --file 混用")
     if args.part and not args.stage:
         parser.error("--part 必须指定阶段")
+    if (args.action or args.catalog) and not args.stage:
+        parser.error("--action/--catalog 必须指定阶段")
+    if args.catalog and (args.action or args.part):
+        parser.error("--catalog 不能与 --action/--part 混用")
     if bool(args.file) != bool(args.section):
         parser.error("--file 与 --section 必须一起使用")
     if not (args.stage or args.list or args.check or args.file):
         parser.error("请指定阶段，或使用 --list、--check、--file 配合 --section")
     reader = RuleReader()
     try:
+        if args.action and args.action not in ACTIONS.get(args.stage, {}):
+            raise RuleError(f"阶段 {args.stage} 无动作 {args.action!r}")
         if args.list:
             output = "".join(f"{stage}\t{purpose}\n" for stage, (purpose, _) in STAGES.items())
         elif args.check:
@@ -359,9 +539,13 @@ def main(argv=None):
         elif args.part:
             if args.part not in STAGES[args.stage][1]:
                 raise RuleError(f"阶段 {args.stage} 无分组 {args.part!r}；请先读取该阶段目录")
+            if args.action:
+                plan = ACTIONS[args.stage][args.action]
+                if args.part not in plan.required + plan.first_use + plan.conditional:
+                    raise RuleError(f"分组 {args.part} 不属于动作 {args.action}；请切换实际动作，不加载无关角色")
             output = reader.part(args.part)
         else:
-            output = reader.menu(args.stage)
+            output = reader.menu(args.stage, args.action, args.catalog)
     except RuleError as error:
         parser.exit(2, f"规则读取失败：{error}\n")
     sys.stdout.write(output)

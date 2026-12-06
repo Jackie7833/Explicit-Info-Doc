@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Deterministic Explicit Info project/state/validation adapter; business judgment stays with the model."""
-import argparse, copy, datetime, hashlib, json, os, re, subprocess, sys, tempfile
+import argparse, copy, datetime, hashlib, importlib.util, json, os, re, subprocess, sys, tempfile
 from pathlib import Path
 from urllib.parse import urlparse,parse_qs,urlencode
 
 ROOT=Path(__file__).resolve().parent.parent
+_harness_spec=importlib.util.spec_from_file_location('explicit_query_harness', Path(__file__).with_name('query_harness.py'))
+harness=importlib.util.module_from_spec(_harness_spec)
+_harness_spec.loader.exec_module(harness)
 DIMENSIONS=('breadth','thickness','depth')
 SCOPE_FIELDS=('evaluation_scope','scope_basis','shared_boundaries','explicit_exclusions','exclusions_status')
 
@@ -269,6 +272,26 @@ def state_load(args,key):return read(state_path(args,key))
 def pick_fields(data,keys):
     return {key:data[key] for key in keys if key in data}
 
+def continuation_route(state,harness_status):
+    """Document completion is a handoff to dataset state, not final completion."""
+    pending=state.get('pending') or {}
+    def route(action,stage,user_input=False):
+        return {'next_action':action,'next_stage':stage,'user_input_required':user_input}
+    if not state.get('range_ready'):
+        if state.get('input_document_type')=='prd':
+            # PM may already have submitted remotely; read before asking again.
+            return route('read_pm_confirmation','pm-return')
+        return route('confirm_scope' if pending.get('kind')=='scope' else 'prepare_scope','description',pending.get('kind')=='scope')
+    if not state.get('user_scenarios_confirmed'):
+        return route('confirm_scenarios' if pending.get('kind')=='scenarios' else 'prepare_scenarios','scenarios',pending.get('kind')=='scenarios')
+    if not state.get('bmk_plan_confirmed'):
+        return route('confirm_bmk' if pending.get('kind')=='bmk' else 'prepare_bmk','bmk',pending.get('kind')=='bmk')
+    if state.get('stage')!='complete' or state.get('outputs_stale'):
+        return route('prepare_or_verify_document','document')
+    if harness_status=='review_required':
+        return route('review_showcase','showcase')
+    return route('read_dataset_state','dataset-review')
+
 def state_view(state,path,section=None):
     """Read current workflow context without loading source bodies or event history."""
     pending=state.get('pending') or {}
@@ -319,11 +342,22 @@ def state_view(state,path,section=None):
                     references[key]={'kind':'embedded','state_field':'outputs.'+key,'verified':False}
         else:
             references[key]={'kind':'embedded' if value else 'missing','state_field':'outputs.'+key}
-    required=('document_id','document_url','board_id','readback_evidence','board_preview_evidence','showcase_quality_review')
+    required=('document_id','document_url','board_id','readback_evidence','board_preview_evidence','showcase_quality_review','showcase_rows','showcase_harness')
     brief_confirmations={kind:pick_fields(value,('proposal_id','origin','at')) for kind,value in confirmations.items() if kind in ('scenarios','bmk') and isinstance(value,dict)}
     if isinstance(state.get('range_confirmation'),dict):brief_confirmations['range']=pick_fields(state['range_confirmation'],('origin','at','range_digest'))
+    harness_status='not_reviewed'
+    harness_error=None
+    if state.get('stage')=='complete' or outputs.get('showcase_harness'):
+        try:
+            harness.enforce_showcase(state)
+            harness_status='passed_current'
+        except (ValueError,KeyError,TypeError,OSError) as exc:
+            harness_status='review_required'
+            harness_error=str(exc)
     return {
         **identity,'view':'summary',
+        **continuation_route(state,harness_status),
+        'showcase_harness_status':harness_status,'showcase_harness_error':harness_error,
         'versions':pick_fields(state,('scope_revision','presentation_revision','snapshot_digest','confirmed_range_digest')),
         'pending':pick_fields(pending,('kind','proposal_id','created_at')) or None,
         'confirmations':brief_confirmations,
@@ -580,6 +614,11 @@ def main():
                 state['outputs'].update(outputs)
                 if a.complete:
                     require(all(state['outputs'].get(k) for k in ('document_id','document_url','board_id','readback_evidence','board_preview_evidence','showcase_quality_review')),'Completion requires actual output IDs and readback/preview/quality evidence')
+                    proof=harness.enforce_showcase(state, Path(a.input).resolve().parent)
+                    state['outputs']['showcase_harness']=proof['files']
+                    rows_path=Path(state['outputs']['showcase_rows']).expanduser()
+                    state['outputs']['showcase_rows']=str((Path(a.input).resolve().parent/rows_path).resolve() if not rows_path.is_absolute() else rows_path.resolve())
+                    state['outputs']['showcase_harness_proof']=proof
                     state['stage']='complete';state['outputs_stale']=False
                 else:state['stage']='document_pending'
                 event(state,'outputs_recorded',{'stage':state['stage']});out={'ok':True,'stage':state['stage'],'outputs':state['outputs']}
